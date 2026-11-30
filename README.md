@@ -4,7 +4,7 @@ A Windows system tray app built with .NET 10 and Windows Forms. It reads Codex a
 
 ## Run
 
-Requirements: Windows, the .NET 10 Desktop Runtime (or SDK for development), and an installed Codex CLI signed in with a ChatGPT account. Sign in using `codex login` if needed.
+Requirements: Windows 10 version 2004 or later (including Windows 11), the .NET 10 Desktop Runtime (or SDK for development), and an installed Codex CLI signed in with a ChatGPT account. Sign in using `codex login` if needed.
 
 ```powershell
 dotnet run --project CodexUsageMonitor --configuration Release
@@ -87,7 +87,9 @@ The `notificationThresholdsPercent` thresholds apply independently to the primar
 
 Repeated readings above a threshold do not repeat the alert. An alert becomes eligible again after usage falls below its threshold, a confirmed new quota window starts, or an identified account changes. A new quota window requires the latest known valid reset deadline to have elapsed at retrieval time and the server to report a later reset time that is still in the future. Changes to a future reset estimate or window duration alone do not rearm alerts; neither do stale, missing, or invalid reset metadata. Missing windows, unknown or blank account IDs, and failed refreshes preserve the previous alert state. This state is held in memory, so restarting the monitor allows alerts for already-reached thresholds again.
 
-Notifications use the existing tray icon through `NotifyIcon.ShowBalloonTip`. Windows displays these as native notification banners; on Windows 11 they are transient rather than retained in Notification Center. Windows notification settings determine whether banners are shown. See [Microsoft's tray notification documentation](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shell_notifyiconw). No additional notification runtime or registration is required.
+Notifications use Windows App SDK reminder toasts. The banner stays visible until you dismiss it, click it to open usage details, or a new alert replaces it. Use the **Dismiss** button to close an alert without opening details. A shared notification tag and group keep only the latest alert, including across app restarts; exiting the monitor does not clear it. Click a banner or retained notification to open current usage details; if the monitor has exited, Windows starts it again. The displayed alert describes the reading when it was sent, while the details window shows the latest reading.
+
+The app automatically registers its executable for toast activation. Windows notification settings and Do not disturb control how alerts are presented; run the monitor without administrator privileges, since Windows App SDK notifications do not support elevated apps. Notification failures do not interrupt polling. See [Microsoft's notification documentation](https://learn.microsoft.com/en-us/windows/apps/develop/notifications/app-notifications/app-notifications-dotnet?pivots=winforms), [reminder behavior](https://learn.microsoft.com/en-us/windows/apps/develop/notifications/app-notifications/app-notifications-content#reminders), and [retention policy](https://learn.microsoft.com/en-us/windows/apps/develop/notifications/app-notifications/manage-app-notifications).
 
 ## Codex connection
 
@@ -113,9 +115,10 @@ Native `.exe` and npm `.cmd` launchers are supported. Requests have a 30-second 
 - `UsageIconClassifier` / `UsageIconAppearance` / `UsageWindowAppearance`: map current usage, configured thresholds, and refresh failures to independent primary and secondary icon halves.
 - `IconUsageThresholds` / `IconStateColors`: validated severity boundaries and RGB drawing colors, independent of Windows drawing APIs and notification thresholds.
 - `UsageThresholdMonitor`: independent threshold tracking per usage window, producing immutable alert records for the tray notification UI.
+- `UsageToastNotifier`: Windows toast registration, delivery, and activation, including dispatch to the UI thread and opening retained alerts after restarting the app.
 - `TrayApplicationContext`: polling and tray lifecycle, retaining the most recent successful record in memory. Persistent history is not enabled; a history repository can be added without changing the transport or data models.
 
-There are no third-party runtime dependencies. Launching at Windows sign-in is optional: place a shortcut to the published executable in your Windows Startup folder.
+The Windows App SDK notification runtime is bundled with the app through the `Microsoft.WindowsAppSDK.Foundation` NuGet package; no separate Windows App SDK runtime installation is required. Launching at Windows sign-in is optional: place a shortcut to the published executable in your Windows Startup folder.
 
 ## Build and test
 
@@ -125,6 +128,6 @@ dotnet test CodexUsageMonitor.slnx --configuration Release
 dotnet publish CodexUsageMonitor/CodexUsageMonitor.csproj --configuration Release --output .artifacts/publish
 ```
 
-Run `.artifacts/publish/CodexUsageMonitor.exe` after publishing. This is a framework-dependent build requiring the .NET 10 Desktop Runtime.
+Run `.artifacts/publish/CodexUsageMonitor.exe` after publishing. The default build targets Windows x64; pass `--runtime win-arm64` when publishing for ARM64. Keep all published files together because they include the native notification runtime. The .NET 10 Desktop Runtime is still required.
 
 Automated tests cover settings validation and fallback, remaining-quota calculations, icon color boundaries and stale-data handling, threshold crossings and duplicate suppression, account and window resets, notification text limits, response deserialization, missing fields, multiple buckets, tooltip limits, reset times, the initialization handshake, server errors, and process lifetime. A local fake app-server exercises pipe buffering, sequential requests, timeouts, cancellation, and reconnects without accessing an account or the network.

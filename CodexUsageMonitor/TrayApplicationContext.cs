@@ -10,10 +10,11 @@ namespace CodexUsageMonitor;
 /// <remarks>UI updates and threshold observations run on the Windows Forms application thread.</remarks>
 internal sealed class TrayApplicationContext : ApplicationContext
 {
-    private readonly IRateLimitClient client = new CodexRateLimitClient();
+    private readonly CodexRateLimitClient client = new();
     private readonly CancellationTokenSource lifetime = new();
     private readonly MonitorSettings settings;
     private readonly UsageThresholdMonitor thresholdMonitor;
+    private readonly UsageToastNotifier notifications;
     private readonly System.Windows.Forms.Timer refreshTimer = new();
     private readonly System.Windows.Forms.Timer countdownTimer = new() { Interval = 60_000 };
     private readonly ToolStripMenuItem statusItem = new("Checking usage...") { Enabled = false };
@@ -53,13 +54,13 @@ internal sealed class TrayApplicationContext : ApplicationContext
             Visible = true
         };
         this.trayIcon.DoubleClick += (_, _) => ShowDetails();
-        this.trayIcon.BalloonTipClicked += (_, _) => ShowDetails();
         this.refreshTimer.Tick += async (_, _) => await RefreshAsync();
         this.countdownTimer.Tick += (_, _) =>
         {
             if (!this.stopping && this.latest is not null) { UpdateUsageText(); }
         };
         Application.Idle += OnFirstIdle;
+        this.notifications = new UsageToastNotifier(ShowDetails);
     }
 
     /// <summary>Starts polling and countdown updates, then retrieves usage once the message loop is idle.</summary>
@@ -78,21 +79,21 @@ internal sealed class TrayApplicationContext : ApplicationContext
     /// <remarks>Overlapping refreshes are skipped. Retrieval failures preserve the last successful snapshot.</remarks>
     private async Task RefreshAsync()
     {
-        if (this.refreshing || this.stopping) { return; }
+        if (this.refreshing || this.stopping) return;
         this.refreshing = true;
         this.refreshItem.Enabled = false;
         this.statusItem.Text = "Checking usage...";
         try
         {
             var snapshot = await this.client.ReadAsync(this.lifetime.Token);
-            if (this.stopping) { return; }
+            if (this.stopping) return;
             this.latest = snapshot;
             this.lastError = null;
         }
         catch (OperationCanceledException) when (this.lifetime.IsCancellationRequested) { return; }
         catch (Exception exception)
         {
-            if (this.stopping) { return; }
+            if (this.stopping) return;
             this.lastError = exception.Message;
         }
         finally
@@ -107,25 +108,14 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
     }
 
-    /// <summary>Combines newly reached thresholds into a single native tray notification.</summary>
+    /// <summary>Combines newly reached thresholds into a single retained Windows toast.</summary>
     /// <param name="snapshot">The successful reading to evaluate for threshold crossings.</param>
     private void ShowThresholdNotification(UsageSnapshot snapshot)
     {
         var alerts = this.thresholdMonitor.Observe(snapshot);
-        if (alerts.IsEmpty) { return; }
+        if (alerts.IsEmpty) return;
 
-        try
-        {
-            // Windows renders tray notifications as native banners. Combine
-            // crossings so consecutive calls do not replace each other's text.
-            this.trayIcon.ShowBalloonTip(10_000, "Codex usage threshold reached",
-                UsageTextFormatter.ThresholdNotification(alerts), ToolTipIcon.Warning);
-        }
-        catch (System.ComponentModel.Win32Exception exception)
-        {
-            // A notification failure must not invalidate a successful reading.
-            System.Diagnostics.Debug.WriteLine($"Could not display usage notification: {exception.Message}");
-        }
+        this.notifications.Show(UsageTextFormatter.ThresholdNotification(alerts));
     }
 
     /// <summary>Refreshes the tooltip, status, icon, and any open details view from the cached reading.</summary>
@@ -162,6 +152,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     /// <summary>Activates the existing details window or creates a modeless view of the cached usage.</summary>
     private void ShowDetails()
     {
+        if (this.stopping) return;
         if (this.detailsWindow is not null)
         {
             this.detailsWindow.WindowState = FormWindowState.Normal;
@@ -218,6 +209,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
             this.resourcesDisposed = true;
             this.stopping = true;
             Application.Idle -= OnFirstIdle;
+            this.notifications.Dispose();
             this.lifetime.Cancel();
             this.refreshTimer.Dispose();
             this.countdownTimer.Dispose();
